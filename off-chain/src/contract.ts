@@ -1,79 +1,85 @@
 import {
   applyParamsToScript,
-  builtinByteString,
   BuiltinByteString,
   BuiltTx,
+  ConStr,
+  deserializeAddress,
   deserializeDatum,
-  Integer,
+  guard,
   IFetcher,
+  Integer,
   ISubmitter,
-  List,
   mConStr0,
   mConStr1,
+  mConStr2,
   mint,
   NetworkInput,
   output,
   outputReference,
+  pubKeyAddress,
   resolveScriptHash,
+  serializeAddressObj,
   spend,
   stringToHex,
   TxBuilder,
   TxWallet,
   UTxO,
+  validity,
 } from "@meshsdk/core";
 
 import { bundledBlueprint } from "./blueprint.generated.js";
 
-// Core, framework-agnostic bindings for the GiftCard contract. This module has
-// no Node-only dependencies (no `fs`), so it is safe to import in a browser
-// frontend as well as a backend. The on-chain blueprint is bundled in at build
-// time from ../blueprint/plutus.json (see scripts/bundle-blueprint.mjs), so the
-// contract always knows its validators — consumers never supply them.
-
-/** Plutus language version the on-chain validators are compiled to. */
 export const LANGUAGE_VERSION = "V3" as const;
+export const DEFAULT_FEE_BPS = 50;
+export const DEFAULT_STREAM_NAME = "PAYSTREAM";
+export const DEFAULT_MIN_ADA = 2_000_000n;
 
-/**
- * Shape of the CIP-57 blueprint produced by the on-chain `aiken build`. Only
- * the fields this library reads are named; the index signatures tolerate the
- * many other fields a real plutus.json carries (preamble, redeemer, datum, …).
- */
 export type Blueprint = {
   validators: { title: string; compiledCode: string; [key: string]: unknown }[];
   [key: string]: unknown;
 };
 
-/** The two compiled validators the GiftCard flow needs. */
-export type GiftCardValidators = {
-  /** Compiled code of the `gift_card` minting policy. */
-  giftCard: string;
-  /** Compiled code of the `redeem` spending validator. */
-  redeem: string;
+export type PayStreamValidators = {
+  streamToken: string;
+  paystream: string;
 };
 
-/** A reference to the seed UTxO that parameterises a gift card. */
 export type SeedUtxo = {
   txHash: string;
   outputIndex: number;
 };
 
-/**
- * The parameterised scripts and derived identifiers for a single gift card.
- * Useful on a frontend to display the policy id / script address without
- * building a transaction.
- */
-export type GiftCardScripts = {
-  giftCardScript: string;
+export type PayStreamScripts = {
+  streamTokenScript: string;
   policyId: string;
-  redeemScript: string;
-  redeemAddress: string;
-  /** The full asset unit (policy id + hex token name) of the gift-card token. */
   unit: string;
+  paystreamScript: string;
+  paystreamAddress: string;
 };
 
-// Aiken prefixes validator titles with their module name, e.g.
-// "giftcard.gift_card.mint". We match on the "<validator>.<purpose>" suffix so
-// the lookup is independent of the module (file) name.
+export type ParsedPayStreamDatum = {
+  streamPolicy: string;
+  streamNameHex: string;
+  clientPkh: string;
+  providerPkh: string;
+  totalAmount: bigint;
+  claimedAmount: bigint;
+  startTime: number;
+  endTime: number;
+  deadline: number;
+  approvedAmount: bigint;
+};
+
+export type CreateStreamParams = {
+  providerAddress: string;
+  totalLovelace: bigint;
+  startTime: number;
+  endTime: number;
+  deadline: number;
+  streamName?: string;
+  minAdaLovelace?: bigint;
+};
+
 export function findValidator(blueprint: Blueprint, suffix: string): string {
   const validator = blueprint.validators.find(
     (v) => v.title === suffix || v.title.endsWith(`.${suffix}`),
@@ -87,214 +93,378 @@ export function findValidator(blueprint: Blueprint, suffix: string): string {
   return validator.compiledCode;
 }
 
-/** Pull the gift_card (mint) and redeem (spend) validators out of a blueprint. */
-export function getGiftCardValidators(blueprint: Blueprint): GiftCardValidators {
+export function getPayStreamValidators(blueprint: Blueprint): PayStreamValidators {
   return {
-    giftCard: findValidator(blueprint, "gift_card.mint"),
-    redeem: findValidator(blueprint, "redeem.spend"),
+    streamToken: findValidator(blueprint, "stream_token.mint"),
+    paystream: findValidator(blueprint, "paystream.spend"),
   };
 }
 
-/** The blueprint inlined at build time, or null if none was bundled. */
 export { bundledBlueprint };
 
-/** Whether a blueprint was bundled into this build. */
 export function hasBundledBlueprint(): boolean {
   return bundledBlueprint !== null;
 }
 
-/**
- * The GiftCard validators bundled at build time. Throws if none was bundled —
- * build the on-chain component and run the off-chain `just build`, or pass
- * `validators` to the contract explicitly.
- */
-export function getBundledValidators(): GiftCardValidators {
+export function getBundledValidators(): PayStreamValidators {
   if (bundledBlueprint === null) {
     throw new Error(
       "No blueprint was bundled into this build. Build the on-chain component " +
         "(its `just build` writes ../blueprint/plutus.json), then run the " +
-        "off-chain `just build`; or pass `validators` to GiftCardContract.",
+        "off-chain `just build`.",
     );
   }
-  return getGiftCardValidators(bundledBlueprint);
+  return getPayStreamValidators(bundledBlueprint);
 }
 
-/**
- * Where the contract reads the chain and sends transactions. Every Mesh
- * provider (BlockfrostProvider, YaciProvider, ...) is both.
- */
-export type GiftCardProvider = IFetcher & ISubmitter;
+export type PayStreamProvider = IFetcher & ISubmitter;
 
-/**
- * The lovelace and assets to lock in a gift card, by unit (policy id + hex
- * asset name); amounts are bigint, e.g. `{ lovelace: 5_000_000n }`.
- */
-export type GiftValue = { lovelace?: bigint } & Record<string, bigint>;
-
-export type GiftCardContractInput = {
-  /**
-   * Reads chain state (UTxOs, protocol parameters, cost models) and submits.
-   * Give a MeshWallet the same provider object: its UTxO reads are cached for
-   * 10 s, and a submit through this provider clears that cache.
-   */
-  provider: GiftCardProvider;
-  /**
-   * The network transactions are built for: "preview", "preprod", "mainnet",
-   * or a devnet's `customNetwork(...)`. Every address is checked against it.
-   */
+export type PayStreamContractInput = {
+  provider: PayStreamProvider;
   network: NetworkInput;
-  /**
-   * The wallet that pays, gets the change, and signs: a MeshWallet (backend)
-   * or a CIP-30 wallet API (frontend).
-   */
   wallet: TxWallet;
+  treasuryAddress: string;
+  feeBps?: number;
 };
 
-export class GiftCardContract {
-  private readonly provider: GiftCardProvider;
+function extractCredentialPkh(data: unknown): string {
+  const constr = data as ConStr;
+  return (constr.fields[0] as BuiltinByteString).bytes;
+}
+
+export function parsePayStreamDatum(plutusData: string): ParsedPayStreamDatum {
+  const datum = deserializeDatum<ConStr>(plutusData);
+  const f = datum.fields;
+  return {
+    streamPolicy: (f[0] as BuiltinByteString).bytes,
+    streamNameHex: (f[1] as BuiltinByteString).bytes,
+    clientPkh: extractCredentialPkh(f[2]),
+    providerPkh: extractCredentialPkh(f[3]),
+    totalAmount: BigInt((f[4] as Integer).int),
+    claimedAmount: BigInt((f[5] as Integer).int),
+    startTime: Number((f[6] as Integer).int),
+    endTime: Number((f[7] as Integer).int),
+    deadline: Number((f[8] as Integer).int),
+    approvedAmount: BigInt((f[9] as Integer).int),
+  };
+}
+
+function buildDatumData(d: ParsedPayStreamDatum) {
+  return mConStr0([
+    d.streamPolicy,
+    d.streamNameHex,
+    mConStr0([d.clientPkh]),
+    mConStr0([d.providerPkh]),
+    d.totalAmount,
+    d.claimedAmount,
+    d.startTime,
+    d.endTime,
+    d.deadline,
+    d.approvedAmount,
+  ]);
+}
+
+function lovelaceOfUtxo(utxo: UTxO): bigint {
+  const entry = utxo.output.amount.find((a) => a.unit === "lovelace");
+  return BigInt(entry?.quantity ?? "0");
+}
+
+export class PayStreamContract {
+  private readonly provider: PayStreamProvider;
   private readonly wallet: TxWallet;
   private readonly builder: TxBuilder;
-  private readonly giftCardCompiledCode: string;
-  private readonly redeemCompiledCode: string;
+  private readonly streamTokenCompiledCode: string;
+  private readonly paystreamCompiledCode: string;
+  private readonly treasuryPkh: string;
+  private readonly treasuryEnterpriseAddress: string;
+  private readonly feeBps: number;
 
-  constructor(input: GiftCardContractInput) {
+  constructor(input: PayStreamContractInput) {
     this.provider = input.provider;
     this.wallet = input.wallet;
-    // One builder builds every transaction. It reads protocol parameters and
-    // cost models from the provider, and works out the scripts' execution
-    // units with Mesh's local evaluator: no provider evaluation endpoint needed.
-    this.builder = new TxBuilder({ network: input.network, provider: input.provider });
+    this.builder = new TxBuilder({
+      network: input.network,
+      provider: input.provider,
+    });
     const validators = getBundledValidators();
-    this.giftCardCompiledCode = validators.giftCard;
-    this.redeemCompiledCode = validators.redeem;
+    this.streamTokenCompiledCode = validators.streamToken;
+    this.paystreamCompiledCode = validators.paystream;
+
+    this.feeBps = input.feeBps ?? DEFAULT_FEE_BPS;
+    if (!Number.isInteger(this.feeBps) || this.feeBps < 0 || this.feeBps > 1000) {
+      throw new Error(`Invalid feeBps ${this.feeBps}: expected integer in [0, 1000]`);
+    }
+
+    const { pubKeyHash } = deserializeAddress(input.treasuryAddress);
+    if (!pubKeyHash) {
+      throw new Error("treasuryAddress must contain a payment verification key hash");
+    }
+    this.treasuryPkh = pubKeyHash;
+
+    const networkId = input.network === "mainnet" ? 1 : 0;
+    this.treasuryEnterpriseAddress = serializeAddressObj(
+      pubKeyAddress(this.treasuryPkh),
+      networkId,
+    );
   }
 
-  /** Apply the (token name, seed UTxO) parameters to the one-shot mint policy. */
-  private giftCardCbor(
-    tokenNameHex: string,
-    utxoTxHash: string,
-    utxoTxId: number,
-  ): string {
+  private streamTokenCbor(seedTxHash: string, seedOutputIndex: number): string {
     return applyParamsToScript(
-      this.giftCardCompiledCode,
-      [builtinByteString(tokenNameHex), outputReference(utxoTxHash, utxoTxId)],
+      this.streamTokenCompiledCode,
+      [outputReference(seedTxHash, seedOutputIndex)],
       "JSON",
     );
   }
 
-  /** Apply the (token name, policy id) parameters to the redeem spend script. */
-  private redeemCbor(tokenNameHex: string, policyId: string): string {
-    return applyParamsToScript(this.redeemCompiledCode, [tokenNameHex, policyId]);
+  private paystreamCbor(): string {
+    return applyParamsToScript(this.paystreamCompiledCode, [
+      this.treasuryPkh,
+      this.feeBps,
+    ]);
   }
 
-  /**
-   * Derive the parameterised scripts, policy id, and redeem address for a gift
-   * card seeded by `seedUtxo`. Pure: no wallet or network access, so it is safe
-   * to call from a frontend to preview an address.
-   */
-  getScripts(tokenName: string, seedUtxo: SeedUtxo): GiftCardScripts {
-    const tokenNameHex = stringToHex(tokenName);
-    const giftCardScript = this.giftCardCbor(
-      tokenNameHex,
+  getScripts(seedUtxo: SeedUtxo, streamName = DEFAULT_STREAM_NAME): PayStreamScripts {
+    const streamTokenScript = this.streamTokenCbor(
       seedUtxo.txHash,
       seedUtxo.outputIndex,
     );
-    const policyId = resolveScriptHash(giftCardScript, LANGUAGE_VERSION);
-    const redeemScript = this.redeemCbor(tokenNameHex, policyId);
+    const policyId = resolveScriptHash(streamTokenScript, LANGUAGE_VERSION);
+    const paystreamScript = this.paystreamCbor();
+    const paystreamAddress = this.builder.scriptAddress({
+      code: paystreamScript,
+      version: LANGUAGE_VERSION,
+    });
+    const streamNameHex = stringToHex(streamName);
+
     return {
-      giftCardScript,
+      streamTokenScript,
       policyId,
-      redeemScript,
-      redeemAddress: this.builder.scriptAddress({
-        code: redeemScript,
-        version: LANGUAGE_VERSION,
-      }),
-      unit: policyId + tokenNameHex,
+      unit: policyId + streamNameHex,
+      paystreamScript,
+      paystreamAddress,
     };
   }
 
-  /**
-   * Build a transaction that mints a unique gift-card token and locks
-   * `giftValue` at the redeem script address. Returns the built, UNSIGNED
-   * transaction: `await built.sign()` then `await built.submit()` (the wallet
-   * signs), or hand `built.tx` to your own signer.
-   */
-  createGiftCard = async (
-    tokenName: string,
-    giftValue: GiftValue,
-  ): Promise<BuiltTx> => {
-    // The one-shot policy is parameterised by a UTxO the transaction spends,
-    // so the token can never be minted again: take one of the wallet's.
+  getPayStreamAddress(): string {
+    return this.builder.scriptAddress({
+      code: this.paystreamCbor(),
+      version: LANGUAGE_VERSION,
+    });
+  }
+
+  createStream = async (
+    params: CreateStreamParams,
+  ): Promise<{ built: BuiltTx; seedUtxo: SeedUtxo; policyId: string; unit: string }> => {
+    if (params.totalLovelace <= 0n) {
+      throw new Error("totalLovelace must be > 0");
+    }
+    if (!(params.startTime < params.endTime && params.endTime < params.deadline)) {
+      throw new Error("Schedule must satisfy startTime < endTime < deadline");
+    }
+
     const { utxos } = await this.builder.readPayer(this.wallet);
     const seed = utxos[0];
     if (seed === undefined) throw new Error("No UTxOs found in wallet");
-    const tokenNameHex = stringToHex(tokenName);
-    const { giftCardScript, redeemAddress, unit } = this.getScripts(tokenName, seed);
 
-    return this.builder.build(
+    const clientAddress = await this.wallet.getChangeAddress();
+    const { pubKeyHash: clientPkh } = deserializeAddress(clientAddress);
+    const { pubKeyHash: providerPkh } = deserializeAddress(params.providerAddress);
+    if (!clientPkh || !providerPkh) {
+      throw new Error("Client and provider addresses must contain payment key hashes");
+    }
+
+    const streamName = params.streamName ?? DEFAULT_STREAM_NAME;
+    const streamNameHex = stringToHex(streamName);
+    const minAda = params.minAdaLovelace ?? DEFAULT_MIN_ADA;
+
+    const { streamTokenScript, policyId, unit, paystreamAddress } =
+      this.getScripts(seed, streamName);
+
+    const datum: ParsedPayStreamDatum = {
+      streamPolicy: policyId,
+      streamNameHex,
+      clientPkh,
+      providerPkh,
+      totalAmount: params.totalLovelace,
+      claimedAmount: 0n,
+      startTime: params.startTime,
+      endTime: params.endTime,
+      deadline: params.deadline,
+      approvedAmount: 0n,
+    };
+
+    const built = await this.builder.build(
       [
         spend.pubKey({ utxo: seed, label: "seed" }),
         mint.plutus({
-          script: { code: giftCardScript, version: LANGUAGE_VERSION },
+          script: { code: streamTokenScript, version: LANGUAGE_VERSION },
           redeemer: { data: mConStr0([]) },
-          assets: { [tokenNameHex]: 1n },
+          assets: { [streamNameHex]: 1n },
         }),
         output({
-          address: redeemAddress,
-          value: { ...giftValue, [unit]: 1n },
-          // The redeem side re-derives the scripts from this datum.
-          datum: {
-            type: "inline",
-            data: [seed.txHash, seed.outputIndex, tokenNameHex],
-          },
-          label: "giftCard",
+          address: paystreamAddress,
+          value: { lovelace: params.totalLovelace + minAda, [unit]: 1n },
+          datum: { type: "inline", data: buildDatumData(datum) },
+          label: "paystream",
         }),
       ],
       { payer: this.wallet },
     );
+
+    return {
+      built,
+      seedUtxo: { txHash: seed.txHash, outputIndex: seed.outputIndex },
+      policyId,
+      unit,
+    };
   };
 
-  /**
-   * Build a transaction that burns a gift-card token and releases the locked
-   * assets to the wallet. `giftCardUtxo` is the UTxO sitting at the redeem
-   * script address (see `getGiftCardUtxo`). Returns the built, UNSIGNED
-   * transaction, as `createGiftCard` does.
-   */
-  redeemGiftCard = async (giftCardUtxo: UTxO): Promise<BuiltTx> => {
-    const inlineDatum = deserializeDatum<List>(
-      giftCardUtxo.output.plutusData!,
-    ).list;
-    const paramTxHash = (inlineDatum[0] as BuiltinByteString).bytes;
-    const paramTxId = Number((inlineDatum[1] as Integer).int);
-    const tokenNameHex = (inlineDatum[2] as BuiltinByteString).bytes;
+  approveMilestone = async (
+    streamUtxo: UTxO,
+    newApprovedAmount: bigint,
+  ): Promise<BuiltTx> => {
+    const datum = parsePayStreamDatum(streamUtxo.output.plutusData!);
+    if (
+      newApprovedAmount <= datum.approvedAmount ||
+      newApprovedAmount > datum.totalAmount
+    ) {
+      throw new Error(
+        `newApprovedAmount (${newApprovedAmount}) must be in (${datum.approvedAmount}, ${datum.totalAmount}]`,
+      );
+    }
 
-    const giftCardScript = this.giftCardCbor(tokenNameHex, paramTxHash, paramTxId);
-    const policyId = resolveScriptHash(giftCardScript, LANGUAGE_VERSION);
-    const redeemScript = this.redeemCbor(tokenNameHex, policyId);
+    const paystreamScript = this.paystreamCbor();
+    const paystreamAddress = this.getPayStreamAddress();
+    const unit = datum.streamPolicy + datum.streamNameHex;
+    const inputLovelace = lovelaceOfUtxo(streamUtxo);
+
+    const updatedDatum: ParsedPayStreamDatum = {
+      ...datum,
+      approvedAmount: newApprovedAmount,
+    };
 
     return this.builder.build(
       [
         spend.plutus({
-          utxo: giftCardUtxo,
-          script: { code: redeemScript, version: LANGUAGE_VERSION },
-          redeemer: { data: "" },
-          label: "giftCard",
+          utxo: streamUtxo,
+          script: { code: paystreamScript, version: LANGUAGE_VERSION },
+          redeemer: { data: mConStr0([newApprovedAmount]) },
+          label: "paystream",
         }),
-        mint.plutus({
-          script: { code: giftCardScript, version: LANGUAGE_VERSION },
-          redeemer: { data: mConStr1([]) },
-          assets: { [tokenNameHex]: -1n },
+        guard.pubKey({ keyHash: datum.clientPkh }),
+        output({
+          address: paystreamAddress,
+          value: { lovelace: inputLovelace, [unit]: 1n },
+          datum: { type: "inline", data: buildDatumData(updatedDatum) },
+          label: "paystream",
         }),
       ],
       { payer: this.wallet },
     );
   };
 
-  /**
-   * Find the gift-card UTxO produced by a `createGiftCard` transaction: the
-   * output carrying an inline datum (the one locked at the redeem address).
-   */
-  getGiftCardUtxo = async (txHash: string): Promise<UTxO | undefined> => {
+  claim = async (
+    streamUtxo: UTxO,
+    seedUtxo: SeedUtxo,
+    amount: bigint,
+    validFromMs?: number,
+  ): Promise<BuiltTx> => {
+    const datum = parsePayStreamDatum(streamUtxo.output.plutusData!);
+    if (amount <= 0n || datum.claimedAmount + amount > datum.totalAmount) {
+      throw new Error("Invalid claim amount");
+    }
+
+    const paystreamScript = this.paystreamCbor();
+    const paystreamAddress = this.getPayStreamAddress();
+    const { streamTokenScript, unit } = this.getScripts(seedUtxo);
+    const inputLovelace = lovelaceOfUtxo(streamUtxo);
+
+    const fee = (amount * BigInt(this.feeBps)) / 10_000n;
+    const treasuryLovelace = fee > 0n && fee < 1_000_000n ? 1_000_000n : fee;
+    const newClaimed = datum.claimedAmount + amount;
+    const remaining = datum.totalAmount - newClaimed;
+    const validFrom = validFromMs ?? Date.now() - 15_000;
+
+    const feeParts =
+      treasuryLovelace > 0n
+        ? [
+            output({
+              address: this.treasuryEnterpriseAddress,
+              value: { lovelace: treasuryLovelace },
+              label: "treasuryFee",
+            }),
+          ]
+        : [];
+
+    const closingParts =
+      remaining > 0n
+        ? [
+            output({
+              address: paystreamAddress,
+              value: { lovelace: inputLovelace - amount, [unit]: 1n },
+              datum: {
+                type: "inline",
+                data: buildDatumData({ ...datum, claimedAmount: newClaimed }),
+              },
+              label: "paystream",
+            }),
+          ]
+        : [
+            mint.plutus({
+              script: { code: streamTokenScript, version: LANGUAGE_VERSION },
+              redeemer: { data: mConStr1([]) },
+              assets: { [datum.streamNameHex]: -1n },
+            }),
+          ];
+
+    return this.builder.build(
+      [
+        spend.plutus({
+          utxo: streamUtxo,
+          script: { code: paystreamScript, version: LANGUAGE_VERSION },
+          redeemer: { data: mConStr1([amount]) },
+          label: "paystream",
+        }),
+        guard.pubKey({ keyHash: datum.providerPkh }),
+        validity({ from: validFrom }),
+        ...feeParts,
+        ...closingParts,
+      ],
+      { payer: this.wallet },
+    );
+  };
+
+  refund = async (
+    streamUtxo: UTxO,
+    seedUtxo: SeedUtxo,
+    validFromMs?: number,
+  ): Promise<BuiltTx> => {
+    const datum = parsePayStreamDatum(streamUtxo.output.plutusData!);
+    const paystreamScript = this.paystreamCbor();
+    const { streamTokenScript } = this.getScripts(seedUtxo);
+    const validFrom = validFromMs ?? datum.deadline + 1_000;
+
+    return this.builder.build(
+      [
+        spend.plutus({
+          utxo: streamUtxo,
+          script: { code: paystreamScript, version: LANGUAGE_VERSION },
+          redeemer: { data: mConStr2([]) },
+          label: "paystream",
+        }),
+        mint.plutus({
+          script: { code: streamTokenScript, version: LANGUAGE_VERSION },
+          redeemer: { data: mConStr1([]) },
+          assets: { [datum.streamNameHex]: -1n },
+        }),
+        guard.pubKey({ keyHash: datum.clientPkh }),
+        validity({ from: validFrom }),
+      ],
+      { payer: this.wallet },
+    );
+  };
+
+  getStreamUtxo = async (txHash: string): Promise<UTxO | undefined> => {
     const utxos = await this.provider.fetchUTxOs(txHash);
     return utxos.find((u) => u.output.plutusData !== undefined);
   };

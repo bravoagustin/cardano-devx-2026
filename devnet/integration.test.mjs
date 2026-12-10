@@ -124,6 +124,12 @@ async function main() {
     if (validators.length === 0) {
       fail("../blueprint/plutus.json has no validators.");
     }
+    const titles = validators.map((v) => v.title);
+    for (const required of ["paystream.stream_token.mint", "paystream.paystream.spend"]) {
+      if (!titles.includes(required)) {
+        fail(`../blueprint/plutus.json missing required validator "${required}".`);
+      }
+    }
     pass(`Blueprint loaded: ${validators.length} validator(s) ready to deploy against the devnet.`);
   } else {
     skip("No ../blueprint/plutus.json yet — build the on-chain component to deploy against the devnet.");

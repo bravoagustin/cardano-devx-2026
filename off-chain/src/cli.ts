@@ -1,15 +1,5 @@
 import { getBundledValidators, hasBundledBlueprint } from "./contract.js";
-import { createGiftCardContractFromEnv, loadEnv, topupOnDevnet } from "./node.js";
-
-// Runnable entry point for `just dev` / `npm start` and the `create` / `redeem`
-// commands. It submits real transactions when the blueprint is bundled and the
-// required environment variables are present, and degrades to guidance
-// otherwise. The blueprint is bundled from ../blueprint/plutus.json before this
-// runs (the npm "pre" hooks call scripts/bundle-blueprint.mjs).
-//
-//   npm start                       # status: blueprint + env readiness
-//   npx tsx src/cli.ts create <name> <lovelace>
-//   npx tsx src/cli.ts redeem <createTxHash>
+import { createPayStreamContractFromEnv, loadEnv, topupOnDevnet } from "./node.js";
 
 function printStatus(): void {
   if (!hasBundledBlueprint()) {
@@ -20,18 +10,22 @@ function printStatus(): void {
     return;
   }
 
-  const { giftCard, redeem } = getBundledValidators();
+  const { streamToken, paystream } = getBundledValidators();
   console.log("Bundled on-chain blueprint:");
-  console.log(`  gift_card (mint):  ${giftCard.length} hex chars`);
-  console.log(`  redeem    (spend): ${redeem.length} hex chars`);
+  console.log(`  stream_token (mint):  ${streamToken.length} hex chars`);
+  console.log(`  paystream    (spend): ${paystream.length} hex chars`);
   console.log("");
 
   const env = loadEnv();
   if (env.ok) {
     console.log("Environment ready.");
     console.log("Run a transaction:");
-    console.log("  npx tsx src/cli.ts create <tokenName> <lovelace>");
-    console.log("  npx tsx src/cli.ts redeem <createTxHash>");
+    console.log(
+      "  npx tsx src/cli.ts create <providerAddr> <lovelace> <durationSec> <deadlineSec>",
+    );
+    console.log("  npx tsx src/cli.ts approve <txHash> <newApprovedLovelace>");
+    console.log("  npx tsx src/cli.ts claim <txHash> <seedTxHash> <seedIndex> <lovelace>");
+    console.log("  npx tsx src/cli.ts refund <txHash> <seedTxHash> <seedIndex>");
   } else {
     console.log("To submit transactions, set the following (see .env.example):");
     for (const key of env.missing) console.log(`  - ${key}`);
@@ -41,59 +35,105 @@ function printStatus(): void {
 function requireEnv() {
   if (!hasBundledBlueprint()) {
     throw new Error(
-      "No blueprint bundled. Build on-chain first: " +
-        "just -f ../on-chain/Justfile build",
+      "No blueprint bundled. Build on-chain first: just -f ../on-chain/Justfile build",
     );
   }
   const env = loadEnv();
   if (!env.ok) {
     throw new Error(
-      `Missing required configuration: ${env.missing.join(", ")}. ` +
-        "See .env.example.",
+      `Missing required configuration: ${env.missing.join(", ")}. See .env.example.`,
     );
   }
   return env.env;
 }
 
-async function create(tokenName: string, lovelace: string): Promise<void> {
+async function create(
+  providerAddress: string,
+  lovelace: string,
+  durationSec: string,
+  deadlineSec: string,
+): Promise<void> {
   const env = requireEnv();
-  const { contract, wallet, provider } = await createGiftCardContractFromEnv({ env });
+  const { contract, wallet, provider } = await createPayStreamContractFromEnv({ env });
 
-  // On a local devnet, top the wallet up from the faucet so a fresh wallet has
-  // funds + collateral. Amount is in ADA. No-op (and not needed) on Blockfrost.
   const address = await wallet.getChangeAddress();
-  const topped = await topupOnDevnet(provider, address, "10000"); // 10,000 ADA
-  if (topped) console.log(`Funded ${address.slice(0, 20)}… from the devnet faucet.`);
+  const topped = await topupOnDevnet(provider, address, "10000");
+  if (topped) console.log(`Funded ${address.slice(0, 20)}... from the devnet faucet.`);
 
-  const built = await contract.createGiftCard(tokenName, { lovelace: BigInt(lovelace) });
-  await built.sign(); // the wallet signs
-  await built.submit();
-  const { txHash } = built;
+  const now = Date.now();
+  const startTime = now;
+  const endTime = now + Number(durationSec) * 1000;
+  const deadline = now + Number(deadlineSec) * 1000;
 
-  console.log(`Gift card "${tokenName}" created.`);
-  console.log(`  tx: ${txHash}`);
-  console.log("Once it is confirmed on chain, redeem it with:");
-  console.log(`  npx tsx src/cli.ts redeem ${txHash}`);
-}
-
-async function redeem(createTxHash: string): Promise<void> {
-  const env = requireEnv();
-  const { contract } = await createGiftCardContractFromEnv({ env });
-
-  const giftCardUtxo = await contract.getGiftCardUtxo(createTxHash);
-  if (giftCardUtxo === undefined) {
-    throw new Error(
-      `No gift-card UTxO (output with an inline datum) found in tx ${createTxHash}.`,
-    );
-  }
-
-  const built = await contract.redeemGiftCard(giftCardUtxo);
+  const { built, seedUtxo, policyId } = await contract.createStream({
+    providerAddress,
+    totalLovelace: BigInt(lovelace),
+    startTime,
+    endTime,
+    deadline,
+  });
   await built.sign();
   await built.submit();
-  const { txHash } = built;
 
-  console.log("Gift card redeemed; assets released to your wallet.");
-  console.log(`  tx: ${txHash}`);
+  console.log("PayStream created.");
+  console.log(`  tx:        ${built.txHash}`);
+  console.log(`  policyId:  ${policyId}`);
+  console.log(`  seedUtxo:  ${seedUtxo.txHash}#${seedUtxo.outputIndex}`);
+}
+
+async function approve(txHash: string, newApprovedLovelace: string): Promise<void> {
+  const env = requireEnv();
+  const { contract } = await createPayStreamContractFromEnv({ env });
+
+  const utxo = await contract.getStreamUtxo(txHash);
+  if (!utxo) throw new Error(`No stream UTxO found in tx ${txHash}`);
+
+  const built = await contract.approveMilestone(utxo, BigInt(newApprovedLovelace));
+  await built.sign();
+  await built.submit();
+  console.log(`Milestone approved. tx: ${built.txHash}`);
+}
+
+async function claim(
+  txHash: string,
+  seedTxHash: string,
+  seedIndex: string,
+  lovelace: string,
+): Promise<void> {
+  const env = requireEnv();
+  const { contract } = await createPayStreamContractFromEnv({ env });
+
+  const utxo = await contract.getStreamUtxo(txHash);
+  if (!utxo) throw new Error(`No stream UTxO found in tx ${txHash}`);
+
+  const built = await contract.claim(
+    utxo,
+    { txHash: seedTxHash, outputIndex: Number(seedIndex) },
+    BigInt(lovelace),
+  );
+  await built.sign();
+  await built.submit();
+  console.log(`Claim submitted. tx: ${built.txHash}`);
+}
+
+async function refund(
+  txHash: string,
+  seedTxHash: string,
+  seedIndex: string,
+): Promise<void> {
+  const env = requireEnv();
+  const { contract } = await createPayStreamContractFromEnv({ env });
+
+  const utxo = await contract.getStreamUtxo(txHash);
+  if (!utxo) throw new Error(`No stream UTxO found in tx ${txHash}`);
+
+  const built = await contract.refund(utxo, {
+    txHash: seedTxHash,
+    outputIndex: Number(seedIndex),
+  });
+  await built.sign();
+  await built.submit();
+  console.log(`Refund submitted. tx: ${built.txHash}`);
 }
 
 async function main(): Promise<void> {
@@ -105,19 +145,35 @@ async function main(): Promise<void> {
       printStatus();
       break;
     case "create":
-      if (args.length < 2) {
-        throw new Error("usage: create <tokenName> <lovelace>");
+      if (args.length < 4) {
+        throw new Error(
+          "usage: create <providerAddr> <lovelace> <durationSec> <deadlineSec>",
+        );
       }
-      await create(args[0]!, args[1]!);
+      await create(args[0]!, args[1]!, args[2]!, args[3]!);
       break;
-    case "redeem":
-      if (args.length < 1) {
-        throw new Error("usage: redeem <createTxHash>");
+    case "approve":
+      if (args.length < 2) {
+        throw new Error("usage: approve <txHash> <newApprovedLovelace>");
       }
-      await redeem(args[0]!);
+      await approve(args[0]!, args[1]!);
+      break;
+    case "claim":
+      if (args.length < 4) {
+        throw new Error("usage: claim <txHash> <seedTxHash> <seedIndex> <lovelace>");
+      }
+      await claim(args[0]!, args[1]!, args[2]!, args[3]!);
+      break;
+    case "refund":
+      if (args.length < 3) {
+        throw new Error("usage: refund <txHash> <seedTxHash> <seedIndex>");
+      }
+      await refund(args[0]!, args[1]!, args[2]!);
       break;
     default:
-      throw new Error(`Unknown command "${command}". Use: status | create | redeem`);
+      throw new Error(
+        `Unknown command "${command}". Use: status | create | approve | claim | refund`,
+      );
   }
 }
 
