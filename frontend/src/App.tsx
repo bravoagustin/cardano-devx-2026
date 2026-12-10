@@ -91,12 +91,16 @@ export function App() {
       if (!blockfrostKey.trim()) return null;
       return new BlockfrostProvider(blockfrostKey.trim());
     }
-    if (koiosUrl.trim() && !koiosKey.trim()) {
-      return new KoiosProvider(koiosUrl.trim());
+    const token = koiosKey.trim() || undefined;
+    if (koiosUrl.trim()) {
+      return new (KoiosProvider as unknown as new (
+        url: string,
+        token?: string,
+      ) => KoiosProvider)(koiosUrl.trim(), token);
     }
     const koiosNetwork = network === "mainnet" ? "api" : network;
-    return koiosKey.trim()
-      ? new KoiosProvider(koiosNetwork, koiosKey.trim())
+    return token
+      ? new KoiosProvider(koiosNetwork, token)
       : new KoiosProvider(koiosNetwork);
   }, [providerKind, blockfrostKey, koiosKey, koiosUrl, network]);
 

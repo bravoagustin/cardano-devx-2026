@@ -1,7 +1,27 @@
 import { resolve } from "node:path";
-import { defineConfig } from "vite";
+import { defineConfig, ProxyOptions } from "vite";
 import react from "@vitejs/plugin-react";
 import { nodePolyfills } from "vite-plugin-node-polyfills";
+
+const koiosProxy: ProxyOptions = {
+  target: "https://preprod.koios.rest/api/v1",
+  changeOrigin: true,
+  rewrite: (path) => path.replace(/^\/api\/koios/, ""),
+  configure: (proxy) => {
+    proxy.on("proxyReq", (proxyReq) => {
+      const auth = proxyReq.getHeader("authorization");
+      const normalized = typeof auth === "string" ? auth.trim() : "";
+      if (
+        normalized === "" ||
+        normalized === "Bearer" ||
+        normalized === "Bearer undefined" ||
+        normalized === "Bearer null"
+      ) {
+        proxyReq.removeHeader("authorization");
+      }
+    });
+  },
+};
 
 export default defineConfig({
   plugins: [
@@ -35,20 +55,12 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      "/api/koios": {
-        target: "https://preprod.koios.rest/api/v1",
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api\/koios/, ""),
-      },
+      "/api/koios": koiosProxy,
     },
   },
   preview: {
     proxy: {
-      "/api/koios": {
-        target: "https://preprod.koios.rest/api/v1",
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api\/koios/, ""),
-      },
+      "/api/koios": koiosProxy,
     },
   },
 });
