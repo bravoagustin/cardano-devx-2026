@@ -44,7 +44,7 @@ export function App() {
     import.meta.env.VITE_BLOCKFROST_API_KEY || "",
   );
   const [koiosUrl, setKoiosUrl] = useState<string>(
-    import.meta.env.VITE_KOIOS_URL || "https://preprod.koios.rest/api/v1",
+    import.meta.env.VITE_KOIOS_URL || `${window.location.origin}/api/koios`,
   );
   const [koiosKey, setKoiosKey] = useState<string>(
     import.meta.env.VITE_KOIOS_API_KEY || "",
@@ -90,6 +90,9 @@ export function App() {
     if (providerKind === "blockfrost") {
       if (!blockfrostKey.trim()) return null;
       return new BlockfrostProvider(blockfrostKey.trim());
+    }
+    if (koiosUrl.trim() && !koiosKey.trim()) {
+      return new KoiosProvider(koiosUrl.trim());
     }
     const koiosNetwork = network === "mainnet" ? "api" : network;
     return koiosKey.trim()

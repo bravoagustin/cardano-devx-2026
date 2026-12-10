@@ -33,4 +33,22 @@ export default defineConfig({
       ),
     },
   },
+  server: {
+    proxy: {
+      "/api/koios": {
+        target: "https://preprod.koios.rest/api/v1",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api\/koios/, ""),
+      },
+    },
+  },
+  preview: {
+    proxy: {
+      "/api/koios": {
+        target: "https://preprod.koios.rest/api/v1",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api\/koios/, ""),
+      },
+    },
+  },
 });
