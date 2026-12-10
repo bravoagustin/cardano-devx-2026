@@ -18,11 +18,19 @@ async function main(): Promise<void> {
 
   const blockfrostKey = (process.env.BLOCKFROST_API_KEY ?? "").trim();
   const koiosToken = (process.env.KOIOS_API_KEY ?? "").trim();
-  const useKoios = (process.env.PROVIDER ?? "").toLowerCase() === "koios" || (!blockfrostKey && !!koiosToken);
+  const requestedProvider = (process.env.PROVIDER ?? "koios").toLowerCase();
 
-  const provider = blockfrostKey
+  const useBlockfrost =
+    requestedProvider === "blockfrost" ||
+    (requestedProvider !== "koios" && !!blockfrostKey);
+
+  if (useBlockfrost && !blockfrostKey) {
+    throw new Error("PROVIDER=blockfrost requires BLOCKFROST_API_KEY");
+  }
+
+  const provider = useBlockfrost
     ? new BlockfrostProvider(blockfrostKey)
-    : useKoios && koiosToken
+    : koiosToken
       ? new KoiosProvider("preprod", koiosToken)
       : new KoiosProvider("preprod");
 

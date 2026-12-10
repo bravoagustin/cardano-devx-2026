@@ -38,7 +38,7 @@ function vestedQuantity(
 export function App() {
   const network = (import.meta.env.VITE_NETWORK || "preprod") as "preprod" | "preview" | "mainnet";
   const [providerKind, setProviderKind] = useState<ProviderKind>(
-    (import.meta.env.VITE_PROVIDER as ProviderKind) || "blockfrost",
+    (import.meta.env.VITE_PROVIDER as ProviderKind) || "koios",
   );
   const [blockfrostKey, setBlockfrostKey] = useState<string>(
     import.meta.env.VITE_BLOCKFROST_API_KEY || "",

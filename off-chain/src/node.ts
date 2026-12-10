@@ -4,6 +4,7 @@ import { config as loadDotenv } from "dotenv";
 import {
   BlockfrostProvider,
   customNetwork,
+  KoiosProvider,
   MeshWallet,
   NetworkInput,
   YaciProvider,
@@ -17,11 +18,12 @@ export type Network = keyof typeof NETWORK_IDS;
 const demeterUrl = (network: Network, apiKey: string) =>
   `https://${apiKey}.cardano-${network}.blockfrost-m1.demeter.run/api/v0`;
 
-export type ChainProvider = BlockfrostProvider | YaciProvider;
+export type ChainProvider = BlockfrostProvider | KoiosProvider | YaciProvider;
 
 export type ProviderConfig =
   | { kind: "yaci"; url: string; adminUrl?: string }
-  | { kind: "blockfrost"; url: string };
+  | { kind: "blockfrost"; url: string }
+  | { kind: "koios"; network: "preview" | "preprod" | "api"; token?: string };
 
 export type PayStreamEnv = {
   network: Network;
@@ -57,18 +59,25 @@ export function loadEnv(
   } else {
     const blockfrostKey = (process.env.BLOCKFROST_API_KEY ?? "").trim();
     const demeterKey = (process.env.DEMETER_API_KEY ?? "").trim();
-    if (blockfrostKey) {
+    const koiosToken = (process.env.KOIOS_API_KEY ?? "").trim();
+    const requestedProvider = (process.env.PROVIDER ?? "koios").toLowerCase();
+
+    if (requestedProvider === "blockfrost" && blockfrostKey) {
       provider = { kind: "blockfrost", url: blockfrostKey };
-    } else if (demeterKey) {
+    } else if (blockfrostKey && requestedProvider !== "koios") {
+      provider = { kind: "blockfrost", url: blockfrostKey };
+    } else if (demeterKey && requestedProvider !== "koios") {
       provider = {
         kind: "blockfrost",
         url: demeterUrl(network in NETWORK_IDS ? network : "preview", demeterKey),
       };
     } else {
-      missing.push(
-        "BLOCKFROST_API_KEY or DEMETER_API_KEY (or start a local devnet: INDEXER_URL)",
-      );
-      provider = { kind: "blockfrost", url: "" };
+      const koiosNet = network === "mainnet" ? "api" : network;
+      provider = {
+        kind: "koios",
+        network: koiosNet,
+        token: koiosToken || undefined,
+      };
     }
   }
 
@@ -91,6 +100,11 @@ export function createProvider(config: ProviderConfig): ChainProvider {
     return config.adminUrl
       ? new YaciProvider(config.url, config.adminUrl)
       : new YaciProvider(config.url);
+  }
+  if (config.kind === "koios") {
+    return config.token
+      ? new KoiosProvider(config.network, config.token)
+      : new KoiosProvider(config.network);
   }
   return new BlockfrostProvider(config.url);
 }
