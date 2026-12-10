@@ -55,12 +55,21 @@ export function loadEnv(
     const adminUrl = (process.env.YACI_ADMIN_URL ?? "").trim();
     provider = { kind: "yaci", url: indexerUrl, adminUrl: adminUrl || undefined };
   } else {
-    const apiKey = (process.env.DEMETER_API_KEY ?? "").trim();
-    if (!apiKey) missing.push("DEMETER_API_KEY (or start a local devnet: INDEXER_URL)");
-    provider = {
-      kind: "blockfrost",
-      url: demeterUrl(network in NETWORK_IDS ? network : "preview", apiKey),
-    };
+    const blockfrostKey = (process.env.BLOCKFROST_API_KEY ?? "").trim();
+    const demeterKey = (process.env.DEMETER_API_KEY ?? "").trim();
+    if (blockfrostKey) {
+      provider = { kind: "blockfrost", url: blockfrostKey };
+    } else if (demeterKey) {
+      provider = {
+        kind: "blockfrost",
+        url: demeterUrl(network in NETWORK_IDS ? network : "preview", demeterKey),
+      };
+    } else {
+      missing.push(
+        "BLOCKFROST_API_KEY or DEMETER_API_KEY (or start a local devnet: INDEXER_URL)",
+      );
+      provider = { kind: "blockfrost", url: "" };
+    }
   }
 
   if (!mnemonicRaw.trim()) missing.push("MNEMONIC");
