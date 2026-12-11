@@ -1,4 +1,5 @@
 _install:
+    @[ -f .env ] || cp .env.example .env
     @if [ ! -d node_modules ] || [ package.json -nt node_modules ]; then npm install --no-fund --no-audit --loglevel=error; fi
 
 build: _install
