@@ -65,9 +65,13 @@ export function App() {
   const [durationMin, setDurationMin] = useState<string>("10");
   const [deadlineMin, setDeadlineMin] = useState<string>("30");
 
-  // Stream inspector & actions
-  const [streamTxHash, setStreamTxHash] = useState<string>("");
-  const [seedTxHash, setSeedTxHash] = useState<string>("");
+  // Stream inspector & actions (pre-populated with initial preprod verification stream)
+  const [streamTxHash, setStreamTxHash] = useState<string>(
+    "bcf9fbc2fa39cb9c2e8e543edf072c8001485db0b696f4ffd188e8760308227d",
+  );
+  const [seedTxHash, setSeedTxHash] = useState<string>(
+    "d1ba2be5b4922068ea6ae8cd285a00da2c2807fcbb377266796ac7fea25f4b47",
+  );
   const [seedOutputIndex, setSeedOutputIndex] = useState<string>("0");
   const [streamUtxo, setStreamUtxo] = useState<UTxO | null>(null);
   const [streamDatum, setStreamDatum] = useState<ParsedPayStreamDatum | null>(null);
