@@ -17,11 +17,22 @@ import {
 
 type ProviderKind = "blockfrost" | "koios";
 
+const PREPROD_DEFAULT_STREAM_TX =
+  "bcf9fbc2fa39cb9c2e8e543edf072c8001485db0b696f4ffd188e8760308227d";
+const PREPROD_DEFAULT_SEED_TX =
+  "d1ba2be5b4922068ea6ae8cd285a00da2c2807fcbb377266796ac7fea25f4b47";
+const PREPROD_DEFAULT_SEED_INDEX = "0";
+
 function toAda(lovelace: bigint): string {
   return (Number(lovelace) / 1_000_000).toLocaleString(undefined, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 6,
   });
+}
+
+function toAdaInput(lovelace: bigint): string {
+  const positive = lovelace > 0n ? lovelace : 0n;
+  return (Number(positive) / 1_000_000).toString();
 }
 
 function vestedQuantity(
@@ -35,8 +46,16 @@ function vestedQuantity(
   return (total * BigInt(nowMs - startMs)) / BigInt(endMs - startMs);
 }
 
+function shortHash(hash: string, head = 10, tail = 8): string {
+  if (hash.length <= head + tail + 3) return hash;
+  return `${hash.slice(0, head)}...${hash.slice(-tail)}`;
+}
+
 export function App() {
-  const network = (import.meta.env.VITE_NETWORK || "preprod") as "preprod" | "preview" | "mainnet";
+  const network = (import.meta.env.VITE_NETWORK || "preprod") as
+    | "preprod"
+    | "preview"
+    | "mainnet";
   const [providerKind, setProviderKind] = useState<ProviderKind>(
     (import.meta.env.VITE_PROVIDER as ProviderKind) || "koios",
   );
@@ -52,8 +71,10 @@ export function App() {
   const [treasuryAddress, setTreasuryAddress] = useState<string>(
     import.meta.env.VITE_TREASURY_ADDRESS || "",
   );
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
 
   const [installedWallets, setInstalledWallets] = useState<Wallet[]>([]);
+  const [walletMenuOpen, setWalletMenuOpen] = useState<boolean>(false);
   const [selectedWalletId, setSelectedWalletId] = useState<string>("");
   const [wallet, setWallet] = useState<BrowserWallet | null>(null);
   const [walletAddress, setWalletAddress] = useState<string>("");
@@ -67,18 +88,22 @@ export function App() {
 
   // Stream inspector & actions (pre-populated with initial preprod verification stream)
   const [streamTxHash, setStreamTxHash] = useState<string>(
-    "bcf9fbc2fa39cb9c2e8e543edf072c8001485db0b696f4ffd188e8760308227d",
+    PREPROD_DEFAULT_STREAM_TX,
   );
-  const [seedTxHash, setSeedTxHash] = useState<string>(
-    "d1ba2be5b4922068ea6ae8cd285a00da2c2807fcbb377266796ac7fea25f4b47",
+  const [seedTxHash, setSeedTxHash] = useState<string>(PREPROD_DEFAULT_SEED_TX);
+  const [seedOutputIndex, setSeedOutputIndex] = useState<string>(
+    PREPROD_DEFAULT_SEED_INDEX,
   );
-  const [seedOutputIndex, setSeedOutputIndex] = useState<string>("0");
+  const [loadedTxHash, setLoadedTxHash] = useState<string>("");
   const [streamUtxo, setStreamUtxo] = useState<UTxO | null>(null);
-  const [streamDatum, setStreamDatum] = useState<ParsedPayStreamDatum | null>(null);
+  const [streamDatum, setStreamDatum] = useState<ParsedPayStreamDatum | null>(
+    null,
+  );
 
   const [approveAda, setApproveAda] = useState<string>("10");
-  const [claimAda, setClaimAda] = useState<string>("10");
+  const [claimAda, setClaimAda] = useState<string>("0");
 
+  const [copiedKey, setCopiedKey] = useState<string>("");
   const [busy, setBusy] = useState<boolean>(false);
   const [statusMsg, setStatusMsg] = useState<{
     kind: "info" | "success" | "error";
@@ -89,6 +114,16 @@ export function App() {
   useEffect(() => {
     setInstalledWallets(BrowserWallet.getInstalledWallets());
   }, []);
+
+  const copyText = async (key: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(""), 1800);
+    } catch {
+      // Clipboard API unavailable
+    }
+  };
 
   const provider = useMemo<PayStreamProvider | null>(() => {
     if (providerKind === "blockfrost") {
@@ -129,6 +164,7 @@ export function App() {
   const connectWallet = async (id: string) => {
     try {
       setBusy(true);
+      setWalletMenuOpen(false);
       setStatusMsg(null);
       const w = await BrowserWallet.enable(id);
       const addr = await w.getChangeAddress();
@@ -138,7 +174,7 @@ export function App() {
       setWalletAddress(addr);
       setWalletBalanceAda(toAda(BigInt(lovelace)));
       if (!providerAddr) setProviderAddr(addr);
-      setStatusMsg({ kind: "success", text: `Connected wallet ${id}` });
+      setStatusMsg({ kind: "success", text: `Connected ${id}` });
     } catch (err) {
       setStatusMsg({
         kind: "error",
@@ -161,15 +197,36 @@ export function App() {
         if (!found) {
           setStreamUtxo(null);
           setStreamDatum(null);
+          setLoadedTxHash("");
           setStatusMsg({
             kind: "error",
-            text: `No active PayStream UTxO found in tx ${targetTx}`,
+            text: `No active PayStream UTxO found in transaction ${shortHash(targetTx)}.`,
           });
           return;
         }
+        const parsed = parsePayStreamDatum(found.output.plutusData!);
+        const now = Date.now();
+        const currentVested = vestedQuantity(
+          parsed.totalAmount,
+          parsed.startTime,
+          parsed.endTime,
+          now,
+        );
+        const currentUnlocked =
+          parsed.approvedAmount > currentVested
+            ? parsed.approvedAmount
+            : currentVested;
+        const currentClaimable = currentUnlocked - parsed.claimedAmount;
+
         setStreamUtxo(found);
-        setStreamDatum(parsePayStreamDatum(found.output.plutusData!));
-        setStatusMsg({ kind: "info", text: `Loaded stream UTxO ${found.input.txHash}#${found.input.outputIndex}` });
+        setStreamDatum(parsed);
+        setLoadedTxHash(targetTx);
+        setClaimAda(toAdaInput(currentClaimable));
+        setStatusMsg({
+          kind: "info",
+          text: `Loaded stream UTxO ${shortHash(found.input.txHash)}#${found.input.outputIndex}`,
+          txHash: targetTx,
+        });
       } catch (err) {
         setStatusMsg({
           kind: "error",
@@ -208,7 +265,7 @@ export function App() {
       setSeedOutputIndex(String(seedUtxo.outputIndex));
       setStatusMsg({
         kind: "success",
-        text: `Stream created! Thread Policy ID: ${policyId}`,
+        text: `Stream created (Policy ID: ${shortHash(policyId)}).`,
         txHash: built.txHash,
       });
     } catch (err) {
@@ -262,7 +319,7 @@ export function App() {
       setStreamTxHash(built.txHash);
       setStatusMsg({
         kind: "success",
-        text: `Claimed ${claimAda} ADA (0.5% protocol fee routed to treasury).`,
+        text: `Claimed ${claimAda} ADA.`,
         txHash: built.txHash,
       });
     } catch (err) {
@@ -316,9 +373,17 @@ export function App() {
       ? streamDatum.approvedAmount
       : vested
     : 0n;
-  const claimable = streamDatum ? unlocked - streamDatum.claimedAmount : 0n;
-  const claimLovelacePreview = BigInt(Math.max(0, Math.round(Number(claimAda || "0") * 1_000_000)));
-  const feePreview = (claimLovelacePreview * BigInt(DEFAULT_FEE_BPS)) / 10_000n;
+  const claimable =
+    streamDatum && unlocked > streamDatum.claimedAmount
+      ? unlocked - streamDatum.claimedAmount
+      : 0n;
+
+  const grossClaimLovelace = BigInt(
+    Math.max(0, Math.round(Number(claimAda || "0") * 1_000_000)),
+  );
+  const feePreview = (grossClaimLovelace * BigInt(DEFAULT_FEE_BPS)) / 10_000n;
+  const netPreview =
+    grossClaimLovelace > feePreview ? grossClaimLovelace - feePreview : 0n;
 
   const unlockedPct =
     streamDatum && streamDatum.totalAmount > 0n
@@ -326,70 +391,108 @@ export function App() {
       : 0;
   const claimedPct =
     streamDatum && streamDatum.totalAmount > 0n
-      ? Math.min(100, Number((streamDatum.claimedAmount * 100n) / streamDatum.totalAmount))
+      ? Math.min(
+          100,
+          Number((streamDatum.claimedAmount * 100n) / streamDatum.totalAmount),
+        )
       : 0;
 
+  const explorerBase = `https://${network === "mainnet" ? "" : `${network}.`}cardanoscan.io/transaction`;
+
   return (
-    <div className="container">
-      <header>
-        <div>
-          <h1>PayStream / MilestoneEscrow</h1>
-          <p className="subtitle">
-            B2B Milestone Escrow &amp; Linear Vesting on Cardano ({network})
-          </p>
+    <div className="shell">
+      <header className="topbar">
+        <div className="brand">
+          <div className="brand-mark">PS</div>
+          <div>
+            <h1>PayStream</h1>
+            <p>Milestone Escrow &amp; Linear Settlement</p>
+          </div>
         </div>
-        <div className="wallet-bar">
-          <span className={`badge ${hasBundledBlueprint() ? "ok" : ""}`}>
-            Blueprint: {hasBundledBlueprint() ? "Loaded" : "Missing"}
+
+        <div className="header-controls">
+          <span className="pill ok">
+            <span className="dot" />
+            {network === "preprod" ? "Preprod" : network}
           </span>
+          <span className={`pill ${hasBundledBlueprint() ? "ok" : ""}`}>
+            {hasBundledBlueprint() ? "Blueprint Loaded" : "Blueprint Missing"}
+          </span>
+
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => setSettingsOpen((o) => !o)}
+          >
+            {settingsOpen ? "Hide RPC Settings" : "Network & RPC Settings"}
+          </button>
+
           {wallet ? (
-            <span className="badge ok">
-              {selectedWalletId}: {walletAddress.slice(0, 14)}... ({walletBalanceAda} ADA)
+            <span className="pill ok mono">
+              {selectedWalletId}: {shortHash(walletAddress, 10, 6)} ({walletBalanceAda} ADA)
             </span>
-          ) : installedWallets.length > 0 ? (
-            installedWallets.map((w) => (
-              <button
-                key={w.id}
-                disabled={busy}
-                onClick={() => connectWallet(w.id)}
-              >
-                Connect {w.name}
-              </button>
-            ))
           ) : (
-            <span className="badge">No CIP-30 wallet detected (Lace / Eternl / Nami)</span>
+            <div className="wallet-menu">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setWalletMenuOpen((o) => !o)}
+              >
+                Connect Wallet (CIP-30)
+              </button>
+              {walletMenuOpen && (
+                <div className="wallet-dropdown">
+                  {installedWallets.length > 0 ? (
+                    installedWallets.map((w) => (
+                      <button
+                        key={w.id}
+                        type="button"
+                        className="wallet-option"
+                        onClick={() => connectWallet(w.id)}
+                      >
+                        {w.name}
+                      </button>
+                    ))
+                  ) : (
+                    <div style={{ padding: "8px 10px", fontSize: "0.82rem", color: "#526075" }}>
+                      Install Lace, Eternl, or Nami and switch to Preprod to sign transactions.
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           )}
         </div>
       </header>
 
-      <div className="grid">
-        {/* Provider Config */}
-        <section className="card full-width">
-          <h2>1. Chain Provider ({network})</h2>
-          <div className="row">
+      {settingsOpen && (
+        <section className="settings-drawer">
+          <h3>Network &amp; RPC Settings ({network})</h3>
+          <div className="field-row">
             <div>
-              <label>Provider</label>
+              <label>Chain Provider</label>
               <select
                 value={providerKind}
                 onChange={(e) => setProviderKind(e.target.value as ProviderKind)}
               >
-                <option value="blockfrost">Blockfrost ({network})</option>
                 <option value="koios">Koios ({network})</option>
+                <option value="blockfrost">Blockfrost ({network})</option>
               </select>
             </div>
             <div>
-              <label>Protocol Treasury Address (optional, defaults to wallet)</label>
+              <label>Protocol Treasury Address (optional)</label>
               <input
+                className="mono"
                 value={treasuryAddress}
                 onChange={(e) => setTreasuryAddress(e.target.value)}
-                placeholder="addr_test1..."
+                placeholder="Defaults to connected wallet"
               />
             </div>
           </div>
 
           {providerKind === "blockfrost" ? (
             <div>
-              <label>Blockfrost API Key (from .env or paste here)</label>
+              <label>Blockfrost API Key</label>
               <input
                 type="password"
                 value={blockfrostKey}
@@ -398,10 +501,11 @@ export function App() {
               />
             </div>
           ) : (
-            <div className="row">
+            <div className="field-row">
               <div>
                 <label>Koios Base URL</label>
                 <input
+                  className="mono"
                   value={koiosUrl}
                   onChange={(e) => setKoiosUrl(e.target.value)}
                 />
@@ -418,16 +522,243 @@ export function App() {
             </div>
           )}
         </section>
+      )}
 
-        {/* Create Stream */}
-        <section className="card">
-          <h2>2. Create PayStream (Client)</h2>
+      <main className="workspace">
+        {/* Primary Column: Stream Inspector & Settlement */}
+        <section className="panel">
+          <div className="panel-header">
+            <h2>Stream Inspector &amp; Settlement</h2>
+            <span className="panel-sub">Pre-loaded with live Preprod stream</span>
+          </div>
+
+          <label>Stream Tx Hash</label>
+          <div className="input-with-action">
+            <input
+              className="mono"
+              value={streamTxHash}
+              onChange={(e) => setStreamTxHash(e.target.value)}
+              placeholder="64-char hex tx hash..."
+            />
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => copyText("streamTx", streamTxHash)}
+            >
+              {copiedKey === "streamTx" ? "Copied" : "Copy"}
+            </button>
+          </div>
+
+          <div className="field-row">
+            <div>
+              <label>Seed UTxO Tx Hash (for final burn or refund)</label>
+              <div className="input-with-action">
+                <input
+                  className="mono"
+                  value={seedTxHash}
+                  onChange={(e) => setSeedTxHash(e.target.value)}
+                  placeholder="64-char hex seed tx..."
+                />
+                <button
+                  type="button"
+                  className="ghost"
+                  onClick={() => copyText("seedTx", seedTxHash)}
+                >
+                  {copiedKey === "seedTx" ? "Copied" : "Copy"}
+                </button>
+              </div>
+            </div>
+            <div>
+              <label>Seed Output Index</label>
+              <input
+                type="number"
+                min="0"
+                value={seedOutputIndex}
+                onChange={(e) => setSeedOutputIndex(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={busy || !provider || !streamTxHash.trim()}
+            onClick={() => loadStream()}
+          >
+            {busy ? "Loading..." : "Fetch Stream On-Chain"}
+          </button>
+
+          {streamDatum && (
+            <div className="stream-state">
+              <div className="stream-meta">
+                <span className="mono">
+                  Stream UTxO: {shortHash(loadedTxHash, 12, 8)}#{streamUtxo?.input.outputIndex}
+                </span>
+                <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => copyText("loadedTx", loadedTxHash)}
+                  >
+                    {copiedKey === "loadedTx" ? "Copied" : "Copy Tx Hash"}
+                  </button>
+                  <a
+                    href={`${explorerBase}/${loadedTxHash}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    View on Cardanoscan
+                  </a>
+                </div>
+              </div>
+
+              <div className="progress-wrap">
+                <div className="progress-legend">
+                  <span>Claimed: {claimedPct}%</span>
+                  <span>Unlocked: {unlockedPct}%</span>
+                </div>
+                <div className="progress-track">
+                  <div
+                    className="progress-unlocked"
+                    style={{ width: `${unlockedPct}%` }}
+                  />
+                  <div
+                    className="progress-claimed"
+                    style={{ width: `${claimedPct}%` }}
+                  />
+                </div>
+              </div>
+
+              <div className="metrics-grid">
+                <div className="metric">
+                  <div className="metric-label">Total Locked</div>
+                  <div className="metric-value tabular">
+                    {toAda(streamDatum.totalAmount)} ADA
+                  </div>
+                </div>
+                <div className="metric">
+                  <div className="metric-label">Vested (Time)</div>
+                  <div className="metric-value tabular">{toAda(vested)} ADA</div>
+                </div>
+                <div className="metric">
+                  <div className="metric-label">Approved Milestone</div>
+                  <div className="metric-value tabular">
+                    {toAda(streamDatum.approvedAmount)} ADA
+                  </div>
+                </div>
+                <div className="metric">
+                  <div className="metric-label">Claimed</div>
+                  <div className="metric-value tabular">
+                    {toAda(streamDatum.claimedAmount)} ADA
+                  </div>
+                </div>
+                <div className="metric">
+                  <div className="metric-label">Claimable Now</div>
+                  <div className="metric-value highlight tabular">
+                    {toAda(claimable)} ADA
+                  </div>
+                </div>
+              </div>
+
+              {/* Claim Box */}
+              <div className="action-box">
+                <h3>Claim Vested or Approved Funds (Provider)</h3>
+                <label>Claim Amount (ADA)</label>
+                <div className="input-with-action">
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.1"
+                    value={claimAda}
+                    onChange={(e) => setClaimAda(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => setClaimAda(toAdaInput(claimable))}
+                  >
+                    Max
+                  </button>
+                </div>
+
+                <div className="fee-ledger tabular">
+                  <div className="fee-row">
+                    <span>Gross Claim Amount</span>
+                    <span>{toAda(grossClaimLovelace)} ADA</span>
+                  </div>
+                  <div className="fee-row">
+                    <span>Protocol Fee (0.5%)</span>
+                    <span>-{toAda(feePreview)} ADA</span>
+                  </div>
+                  <div className="fee-row total">
+                    <span>Net Payout to Provider</span>
+                    <span>{toAda(netPreview)} ADA</span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={busy || !contract || grossClaimLovelace <= 0n}
+                  onClick={handleClaim}
+                >
+                  Claim Funds
+                </button>
+              </div>
+
+              {/* Approve & Refund */}
+              <div className="field-row">
+                <div className="action-box">
+                  <h3>Approve Milestone (Client)</h3>
+                  <label>Approve up to (ADA)</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={approveAda}
+                    onChange={(e) => setApproveAda(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={busy || !contract}
+                    onClick={handleApproveMilestone}
+                  >
+                    Approve Milestone
+                  </button>
+                </div>
+
+                <div className="action-box">
+                  <h3>Recover Unclaimed (Client)</h3>
+                  <p style={{ fontSize: "0.8rem", color: "#526075", margin: "0 0 12px" }}>
+                    Available after agreement deadline. Burns the Thread NFT and returns remaining funds.
+                  </p>
+                  <button
+                    type="button"
+                    className="danger"
+                    disabled={busy || !contract}
+                    onClick={handleRefund}
+                  >
+                    Refund After Deadline
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Secondary Column: Create New Stream */}
+        <section className="panel">
+          <div className="panel-header">
+            <h2>Create New Stream</h2>
+            <span className="panel-sub">Client escrow setup</span>
+          </div>
+
           <label>Provider Address</label>
           <input
+            className="mono"
             value={providerAddr}
             onChange={(e) => setProviderAddr(e.target.value)}
             placeholder="addr_test1..."
           />
+
           <label>Total Escrow Amount (ADA)</label>
           <input
             type="number"
@@ -436,7 +767,8 @@ export function App() {
             value={amountAda}
             onChange={(e) => setAmountAda(e.target.value)}
           />
-          <div className="row">
+
+          <div className="field-row">
             <div>
               <label>Vesting Duration (min)</label>
               <input
@@ -456,143 +788,42 @@ export function App() {
               />
             </div>
           </div>
+
           <button
+            type="button"
+            style={{ width: "100%" }}
             disabled={busy || !contract || !providerAddr.trim()}
             onClick={handleCreateStream}
           >
             Create Stream &amp; Mint Thread NFT
           </button>
+
+          {!wallet && (
+            <p style={{ fontSize: "0.8rem", color: "#526075", marginTop: 12 }}>
+              Connect a CIP-30 wallet in the header to create streams or sign settlement actions.
+            </p>
+          )}
         </section>
-
-        {/* Load Stream */}
-        <section className="card">
-          <h2>3. Inspect &amp; Manage Stream</h2>
-          <label>Stream Tx Hash</label>
-          <input
-            value={streamTxHash}
-            onChange={(e) => setStreamTxHash(e.target.value)}
-            placeholder="64-char hex tx hash..."
-          />
-          <div className="row">
-            <div>
-              <label>Seed UTxO Tx Hash (for final burn/refund)</label>
-              <input
-                value={seedTxHash}
-                onChange={(e) => setSeedTxHash(e.target.value)}
-                placeholder="64-char hex seed tx..."
-              />
-            </div>
-            <div>
-              <label>Seed Output Index</label>
-              <input
-                type="number"
-                min="0"
-                value={seedOutputIndex}
-                onChange={(e) => setSeedOutputIndex(e.target.value)}
-              />
-            </div>
-          </div>
-          <button
-            className="secondary"
-            disabled={busy || !provider || !streamTxHash.trim()}
-            onClick={() => loadStream()}
-          >
-            Fetch Stream On-Chain
-          </button>
-        </section>
-
-        {/* Active Stream Details */}
-        {streamDatum && (
-          <section className="card full-width">
-            <h2>Active Stream State</h2>
-            <div className="progress-track">
-              <div className="progress-unlocked" style={{ width: `${unlockedPct}%` }} />
-              <div className="progress-claimed" style={{ width: `${claimedPct}%` }} />
-            </div>
-            <div className="stats">
-              <div className="stat">
-                <div className="stat-label">Total Locked</div>
-                <div className="stat-value">{toAda(streamDatum.totalAmount)} ADA</div>
-              </div>
-              <div className="stat">
-                <div className="stat-label">Vested (Time)</div>
-                <div className="stat-value">{toAda(vested)} ADA</div>
-              </div>
-              <div className="stat">
-                <div className="stat-label">Approved Milestone</div>
-                <div className="stat-value">{toAda(streamDatum.approvedAmount)} ADA</div>
-              </div>
-              <div className="stat">
-                <div className="stat-label">Claimed</div>
-                <div className="stat-value">{toAda(streamDatum.claimedAmount)} ADA</div>
-              </div>
-              <div className="stat">
-                <div className="stat-label">Claimable Now</div>
-                <div className="stat-value">{toAda(claimable)} ADA</div>
-              </div>
-            </div>
-
-            <div className="grid">
-              <div>
-                <label>Approve Milestone up to (ADA) — Client</label>
-                <input
-                  type="number"
-                  min="1"
-                  value={approveAda}
-                  onChange={(e) => setApproveAda(e.target.value)}
-                />
-                <button
-                  disabled={busy || !contract}
-                  onClick={handleApproveMilestone}
-                >
-                  ApproveMilestone
-                </button>
-              </div>
-
-              <div>
-                <label>
-                  Claim Amount (ADA) — Provider (0.5% fee: {toAda(feePreview)} ADA)
-                </label>
-                <input
-                  type="number"
-                  min="1"
-                  value={claimAda}
-                  onChange={(e) => setClaimAda(e.target.value)}
-                />
-                <button
-                  disabled={busy || !contract}
-                  onClick={handleClaim}
-                >
-                  Claim Funds
-                </button>
-              </div>
-            </div>
-
-            <div style={{ marginTop: 16 }}>
-              <button
-                className="danger"
-                disabled={busy || !contract}
-                onClick={handleRefund}
-              >
-                Refund After Deadline (Client)
-              </button>
-            </div>
-          </section>
-        )}
-      </div>
+      </main>
 
       {statusMsg && (
-        <div className={`status-box ${statusMsg.kind}`}>
-          <div>{statusMsg.text}</div>
+        <div className={`status-banner ${statusMsg.kind}`}>
+          <span>{statusMsg.text}</span>
           {statusMsg.txHash && (
-            <div className="mono" style={{ marginTop: 6 }}>
-              Tx: {statusMsg.txHash} —{" "}
+            <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => copyText("statusTx", statusMsg.txHash!)}
+              >
+                {copiedKey === "statusTx" ? "Copied" : "Copy Tx Hash"}
+              </button>
               <a
-                href={`https://${network === "mainnet" ? "" : `${network}.`}cardanoscan.io/transaction/${statusMsg.txHash}`}
+                href={`${explorerBase}/${statusMsg.txHash}`}
                 target="_blank"
                 rel="noreferrer"
               >
-                View on Cardanoscan
+                Cardanoscan
               </a>
             </div>
           )}
