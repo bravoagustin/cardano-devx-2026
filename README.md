@@ -18,6 +18,12 @@ Cross-border B2B services, freelance contracts, and crypto payroll suffer from a
 
 ---
 
+## Live UI Preview
+
+![PayStream Live UI on Cardano Preprod](assets/Screenshot%202026-12-10%20215918.png)
+
+---
+
 ## 2. How It Was Built (Technical Architecture)
 
 ```
