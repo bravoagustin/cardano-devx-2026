@@ -40,12 +40,12 @@ cardano-devx-2026/
 ### UTxO & Thread NFT Lifecycle
 
 ```mermaid
-flowchart LR
-    Seed["Seed UTxO (Client)"] -->|"CreateStream (+1 PAYSTREAM NFT)"| Active["Active Stream UTxO"]
-    Active -->|"ApproveMilestone (Client sig)"| Active
-    Active -->|"Partial Claim (Provider sig, 0.5% fee -> Treasury)"| Active
-    Active -->|"Final Claim (0.5% fee -> Treasury, -1 NFT)"| Closed["Stream Closed"]
-    Active -->|"Refund after deadline (Client sig, -1 NFT)"| Refunded["Funds Returned to Client"]
+flowchart TD
+    Seed["Seed UTxO<br/>(Client)"] -->|"CreateStream<br/>+1 PAYSTREAM NFT"| Active["Active Stream UTxO"]
+    Active -->|"ApproveMilestone<br/>(Client sig)"| Active
+    Active -->|"Partial Claim<br/>(Provider sig · 0.5% fee → Treasury)"| Active
+    Active -->|"Final Claim<br/>(0.5% fee → Treasury · -1 NFT)"| Closed["Stream Closed"]
+    Active -->|"Refund after deadline<br/>(Client sig · -1 NFT)"| Refunded["Funds Returned<br/>to Client"]
 ```
 
 ### On-Chain (Aiken v1.1.24 / Plutus V3)
