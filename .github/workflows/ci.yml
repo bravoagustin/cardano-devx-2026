@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Aiken v1.1.24
+        run: |
+          npm install -g @aiken-lang/aikup
+          aikup install v1.1.24
+          echo "$HOME/.aiken/bin" >> "$GITHUB_PATH"
+
+      - name: On-chain checks and blueprint build (Aiken)
+        working-directory: on-chain
+        run: |
+          aiken check
+          aiken build
+          cp -f plutus.json ../blueprint/plutus.json
+
+      - name: Off-chain build and unit tests (MeshJS + Vitest)
+        working-directory: off-chain
+        run: |
+          npm ci
+          npm run build
+          npx vitest run src/contract.test.ts
+
+      - name: Frontend build (React + Vite)
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build

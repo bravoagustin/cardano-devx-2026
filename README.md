@@ -37,6 +37,17 @@ cardano-devx-2026/
 └── blueprint/plutus.json       # CIP-57 Plutus blueprint (on-chain -> off-chain contract)
 ```
 
+### UTxO & Thread NFT Lifecycle
+
+```mermaid
+flowchart LR
+    Seed["Seed UTxO (Client)"] -->|"CreateStream (+1 PAYSTREAM NFT)"| Active["Active Stream UTxO"]
+    Active -->|"ApproveMilestone (Client sig)"| Active
+    Active -->|"Partial Claim (Provider sig, 0.5% fee -> Treasury)"| Active
+    Active -->|"Final Claim (0.5% fee -> Treasury, -1 NFT)"| Closed["Stream Closed"]
+    Active -->|"Refund after deadline (Client sig, -1 NFT)"| Refunded["Funds Returned to Client"]
+```
+
 ### On-Chain (Aiken v1.1.24 / Plutus V3)
 Implemented in [on-chain/validators/paystream.ak](on-chain/validators/paystream.ak) and specified in [spec/paystream.md](spec/paystream.md):
 - **`stream_token(utxo_ref)` (One-Shot Minting Policy):** Consumes a seed UTxO on creation to mint exactly `1` unique **Stream Thread NFT** (`PAYSTREAM`). The Thread NFT stays in the continuing script UTxO across partial `Claim` and `ApproveMilestone` transitions and must be burned (`-1`) on final `Claim` or `Refund`. Because only one UTxO per stream can ever hold that NFT, the validator is immune to multi-input **double satisfaction** attacks.
@@ -116,7 +127,7 @@ just frontend # Starts Vite dev server on http://localhost:5173 targeting Cardan
 
 | Component | Identifier |
 |---|---|
-| **PayStream Script Address (`preprod`)** | `addr_test1wz9kahrtlcm2nrspjnhjzn6cydu0z8jq6ktrm9fsa58rq0qsssvkn` |
-| **Stream Thread NFT Policy ID (initial stream)** | `3af0a3c480595652f9efce8905100acaebfad997d848b52c52c7fb65` |
+| **PayStream Script Address (`preprod`)** | [`addr_test1wz9kahrtlcm2nrspjnhjzn6cydu0z8jq6ktrm9fsa58rq0qsssvkn`](https://preprod.cardanoscan.io/address/addr_test1wz9kahrtlcm2nrspjnhjzn6cydu0z8jq6ktrm9fsa58rq0qsssvkn) |
+| **Stream Thread NFT Policy ID (initial stream)** | [`3af0a3c480595652f9efce8905100acaebfad997d848b52c52c7fb65`](https://preprod.cardanoscan.io/tokenPolicy/3af0a3c480595652f9efce8905100acaebfad997d848b52c52c7fb65) |
 | **Initial Verification Tx Hash** | [`bcf9fbc2fa39cb9c2e8e543edf072c8001485db0b696f4ffd188e8760308227d`](https://preprod.cardanoscan.io/transaction/bcf9fbc2fa39cb9c2e8e543edf072c8001485db0b696f4ffd188e8760308227d) |
 | **Seed UTxO** | `d1ba2be5b4922068ea6ae8cd285a00da2c2807fcbb377266796ac7fea25f4b47#0` |
