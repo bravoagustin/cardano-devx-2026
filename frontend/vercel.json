@@ -2,6 +2,10 @@
   "installCommand": "[ -f ../blueprint/plutus.json ] || (mkdir -p ../blueprint && cp src/plutus.json ../blueprint/plutus.json) && cd ../off-chain && npm ci && npm run build && cd ../frontend && npm ci",
   "rewrites": [
     {
+      "source": "/api/koios/:path*",
+      "destination": "/api/koios?__koios_path=:path*"
+    },
+    {
       "source": "/((?!api/|assets/).*)",
       "destination": "/index.html"
     }
