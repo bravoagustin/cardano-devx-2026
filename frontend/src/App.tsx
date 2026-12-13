@@ -192,8 +192,8 @@ export function App() {
       try {
         setBusy(true);
         setStatusMsg(null);
-        const utxos = await provider.fetchUTxOs(targetTx);
-        const found = utxos.find((u) => u.output.plutusData !== undefined);
+        const utxos: UTxO[] = await provider.fetchUTxOs(targetTx);
+        const found = utxos.find((u: UTxO) => u.output.plutusData !== undefined);
         if (!found) {
           setStreamUtxo(null);
           setStreamDatum(null);
@@ -212,16 +212,19 @@ export function App() {
           parsed.endTime,
           now,
         );
-        const currentUnlocked =
+        const currentUnlocked: bigint =
           parsed.approvedAmount > currentVested
             ? parsed.approvedAmount
             : currentVested;
-        const currentClaimable = currentUnlocked - parsed.claimedAmount;
+        const currentClaimable: bigint =
+          currentUnlocked > parsed.claimedAmount
+            ? currentUnlocked - parsed.claimedAmount
+            : 0n;
 
         setStreamUtxo(found);
         setStreamDatum(parsed);
         setLoadedTxHash(targetTx);
-        setClaimAda(toAdaInput(currentClaimable));
+        setClaimAda(toAdaInput(BigInt(currentClaimable)));
         setStatusMsg({
           kind: "info",
           text: `Loaded stream UTxO ${shortHash(found.input.txHash)}#${found.input.outputIndex}`,
@@ -373,9 +376,9 @@ export function App() {
       ? streamDatum.approvedAmount
       : vested
     : 0n;
-  const claimable =
+  const claimable: bigint =
     streamDatum && unlocked > streamDatum.claimedAmount
-      ? unlocked - streamDatum.claimedAmount
+      ? BigInt(unlocked) - BigInt(streamDatum.claimedAmount)
       : 0n;
 
   const grossClaimLovelace = BigInt(

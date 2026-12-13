@@ -1,4 +1,5 @@
 {
+  "installCommand": "cd ../off-chain && npm ci && npm run build && cd ../frontend && npm ci",
   "rewrites": [
     {
       "source": "/api/koios/:path*",
