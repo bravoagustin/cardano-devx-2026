@@ -63,4 +63,10 @@ export default defineConfig({
       "/api/koios": koiosProxy,
     },
   },
+  build: {
+    commonjsOptions: {
+      transformMixedEsModules: true,
+      strictRequires: true,
+    },
+  },
 });

@@ -1,12 +1,8 @@
 {
-  "installCommand": "cd ../off-chain && npm ci && npm run build && cd ../frontend && npm ci",
+  "installCommand": "[ -f ../blueprint/plutus.json ] || (mkdir -p ../blueprint && cp src/plutus.json ../blueprint/plutus.json) && cd ../off-chain && npm ci && npm run build && cd ../frontend && npm ci",
   "rewrites": [
     {
-      "source": "/api/koios/:path*",
-      "destination": "https://preprod.koios.rest/api/v1/:path*"
-    },
-    {
-      "source": "/(.*)",
+      "source": "/((?!api/|assets/).*)",
       "destination": "/index.html"
     }
   ]
